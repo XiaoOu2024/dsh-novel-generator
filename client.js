@@ -540,13 +540,14 @@ body[data-ds-dark-theme] .dsn-shell{color-scheme:dark}
             error ? h('div', { className: 'dsn-hint warn' }, error) : null,
             h('div', {
               style: {
-                border: '1px solid var(--dsw-alias-border-l1, #ddd)',
+                border: '1px solid var(--dsw-alias-border-l1, rgba(128,128,128,.28))',
                 borderRadius: 8,
                 minHeight: 260,
                 maxHeight: 420,
                 overflow: 'auto',
                 padding: 6,
-                background: 'var(--dsw-alias-layer-l2, #fff)',
+                background: 'var(--dsw-alias-layer-l1, var(--dsw-alias-bg-base, transparent))',
+                color: 'var(--dsw-alias-label-primary, inherit)',
               },
             },
             loading
@@ -557,7 +558,14 @@ body[data-ds-dark-theme] .dsn-shell{color-scheme:dark}
                   key: entry.path,
                   type: 'button',
                   className: 'dsn-btn ghost',
-                  style: { display: 'block', width: '100%', textAlign: 'left', marginBottom: 4 },
+                  style: {
+                    display: 'block',
+                    width: '100%',
+                    textAlign: 'left',
+                    marginBottom: 4,
+                    color: 'var(--dsw-alias-label-primary, inherit)',
+                    background: 'transparent',
+                  },
                   onDoubleClick: () => openEntry(entry),
                   onClick: () => setManualPath(entry.path),
                   title: t('單擊選取路徑，雙擊進入資料夾', 'Click to select path, double-click to open folder'),
