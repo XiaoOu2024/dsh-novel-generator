@@ -125,6 +125,11 @@ window.__ModuleLoader__.load({
       return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
     }
 
+    function asText(value, fallback = '') {
+      if (value === undefined || value === null) return fallback;
+      return String(value);
+    }
+
     function messageOf(error) {
       return error instanceof Error ? error.message : String(error);
     }
@@ -458,6 +463,122 @@ body[data-ds-dark-theme] .dsn-shell{color-scheme:dark}
     }
 
     /**
+     * Remote-friendly directory picker. DSH native ui.pickDirectory() only works
+     * in local desktop windows; when accessed remotely the browser cannot open a
+     * native OS folder dialog. This dialog browses directories through server
+     * APIs (/fs/roots, /fs/list) so remote access still works. Native picker is
+     * still preferred when available and it succeeds.
+     */
+    function DirectoryPickerDialog({ initialPath, onCancel, onPick, title }) {
+      const [currentPath, setCurrentPath] = useState(asText(initialPath));
+      const [parentPath, setParentPath] = useState(null);
+      const [roots, setRoots] = useState([]);
+      const [entries, setEntries] = useState([]);
+      const [manualPath, setManualPath] = useState(asText(initialPath));
+      const [loading, setLoading] = useState(false);
+      const [error, setError] = useState('');
+
+      const load = useCallback(async (target) => {
+        setLoading(true);
+        setError('');
+        try {
+          const query = target ? ('?path=' + encodeURIComponent(target)) : '';
+          const data = await api('/fs/list' + query);
+          setCurrentPath(asText(data.path));
+          setManualPath(asText(data.path));
+          setParentPath(data.parent ? asText(data.parent) : null);
+          setRoots(Array.isArray(data.roots) ? data.roots : []);
+          setEntries(Array.isArray(data.entries) ? data.entries : []);
+        } catch (loadError) {
+          setError(messageOf(loadError));
+        } finally {
+          setLoading(false);
+        }
+      }, []);
+
+      useEffect(() => { load(asText(initialPath)); }, [initialPath, load]);
+
+      const openEntry = useCallback((entry) => { load(entry.path); }, [load]);
+      const goUp = useCallback(() => { if (parentPath) load(parentPath); }, [parentPath, load]);
+      const goManual = useCallback(() => {
+        const target = asText(manualPath);
+        if (target) load(target);
+      }, [manualPath, load]);
+
+      return h('div', { className: 'dsn-dialog-backdrop', style: { zIndex: 30 } },
+        h('div', { className: 'dsn-dialog wide', style: { width: 'min(860px, 96vw)', maxHeight: '86vh' } },
+          h('div', { className: 'dsn-dialog-head' },
+            h('div', null,
+              h('div', { className: 'dsn-title' }, title || t('選擇目錄', 'Choose folder')),
+              h('div', { className: 'dsn-sub' }, t('遠端可用的伺服器目錄瀏覽器', 'Server directory browser for remote access'))),
+            h('div', { className: 'dsn-spacer' }),
+            h('button', { className: 'dsn-btn ghost', type: 'button', onClick: onCancel }, t('關閉', 'Close'))),
+          h('div', { className: 'dsn-dialog-body', style: { display: 'flex', flexDirection: 'column', gap: 10, overflow: 'auto' } },
+            h('div', { className: 'dsn-hint' }, t('遠端存取時無法使用系統原生資料夾選擇器，請在這裡瀏覽伺服器上的目錄，或直接輸入路徑。', 'Native folder picker is unavailable in remote access. Browse server directories here or type a path directly.')),
+            h('div', { style: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' } },
+              h('input', {
+                className: 'dsn-input',
+                style: { flex: '1 1 320px' },
+                value: manualPath,
+                placeholder: t('輸入伺服器上的目錄路徑', 'Enter a server directory path'),
+                onChange: (event) => setManualPath(event.target.value),
+                onKeyDown: (event) => { if (event.key === 'Enter') { event.preventDefault(); goManual(); } },
+              }),
+              h('button', { className: 'dsn-btn ghost', type: 'button', onClick: goManual, disabled: loading }, t('前往', 'Go')),
+              h('button', { className: 'dsn-btn ghost', type: 'button', onClick: goUp, disabled: loading || !parentPath }, t('上一層', 'Up'))),
+            roots.length > 0
+              ? h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap' } },
+                roots.map((rootPath) => h('button', {
+                  key: rootPath,
+                  className: 'dsn-btn ghost',
+                  type: 'button',
+                  onClick: () => load(rootPath),
+                  disabled: loading,
+                }, rootPath)))
+              : null,
+            h('div', { className: 'dsn-hint' }, t('目前目錄：{path}', 'Current: {path}', { path: currentPath || '—' })),
+            error ? h('div', { className: 'dsn-hint warn' }, error) : null,
+            h('div', {
+              style: {
+                border: '1px solid var(--dsw-alias-border-l1, #ddd)',
+                borderRadius: 8,
+                minHeight: 260,
+                maxHeight: 420,
+                overflow: 'auto',
+                padding: 6,
+                background: 'var(--dsw-alias-layer-l2, #fff)',
+              },
+            },
+            loading
+              ? h('div', { className: 'dsn-hint' }, t('載入中…', 'Loading…'))
+              : (entries.length === 0
+                ? h('div', { className: 'dsn-hint' }, t('這個目錄沒有子資料夾。', 'No subfolders in this directory.'))
+                : entries.map((entry) => h('button', {
+                  key: entry.path,
+                  type: 'button',
+                  className: 'dsn-btn ghost',
+                  style: { display: 'block', width: '100%', textAlign: 'left', marginBottom: 4 },
+                  onDoubleClick: () => openEntry(entry),
+                  onClick: () => setManualPath(entry.path),
+                  title: t('單擊選取路徑，雙擊進入資料夾', 'Click to select path, double-click to open folder'),
+                }, '📁 ' + entry.name))))),
+          h('div', { className: 'dsn-dialog-foot' },
+            h('button', { className: 'dsn-btn ghost', type: 'button', onClick: onCancel }, t('取消', 'Cancel')),
+            h('div', { className: 'dsn-spacer' }),
+            h('button', {
+              className: 'dsn-btn primary',
+              type: 'button',
+              disabled: loading || !asText(currentPath),
+              onClick: () => onPick(asText(manualPath) || asText(currentPath)),
+            }, t('選擇此目錄', 'Select this folder')))));
+    }
+
+    function isNativeDirectoryPickerUnavailable(error) {
+      const msg = messageOf(error);
+      return msg.includes('native capability') || msg.includes('directoryPicker.pick needs the native capability');
+    }
+
+    /**
      * Import chapters from a folder of `.md` files.
      *
      * Three steps in one dialog: choose the folder and how to line the files up
@@ -475,19 +596,24 @@ body[data-ds-dark-theme] .dsn-shell{color-scheme:dark}
       const [error, setError] = useState('');
       const [scan, setScan] = useState(null);
       const [job, setJob] = useJob();
+      const [dirPickerOpen, setDirPickerOpen] = useState(false);
 
       const pickDirectory = useCallback(async () => {
         const ui = typeof resolveWorkspace === 'function' ? resolveWorkspace() : null;
-        if (!ui || typeof ui.pickDirectory !== 'function') {
-          setError(t('目录选择器还没就绪，请稍后再点一次「选择目录」', 'The directory picker is not ready yet — try again in a moment.'));
-          return;
+        if (ui && typeof ui.pickDirectory === 'function') {
+          try {
+            const picked = await ui.pickDirectory();
+            if (picked) setDir(picked);
+            return;
+          } catch (pickError) {
+            if (!isNativeDirectoryPickerUnavailable(pickError)) {
+              setError(messageOf(pickError));
+              return;
+            }
+            // Remote/browser context: fall through to server-side picker.
+          }
         }
-        try {
-          const picked = await ui.pickDirectory();
-          if (picked) setDir(picked);
-        } catch (pickError) {
-          setError(messageOf(pickError));
-        }
+        setDirPickerOpen(true);
       }, [resolveWorkspace]);
 
       const runScan = useCallback(async () => {
@@ -548,7 +674,16 @@ body[data-ds-dark-theme] .dsn-shell{color-scheme:dark}
         h('div', { className: 'dsn-spacer' }));
 
       if (phase === 'form') {
+        const dirPicker = dirPickerOpen
+          ? h(DirectoryPickerDialog, {
+            initialPath: dir || project.cwd || '',
+            title: t('選擇要匯入的章節目錄', 'Choose chapter folder to import'),
+            onCancel: () => setDirPickerOpen(false),
+            onPick: (picked) => { setDir(picked); setDirPickerOpen(false); },
+          })
+          : null;
         return h('div', { className: 'dsn-dialog-backdrop' },
+          dirPicker,
           h('div', { className: 'dsn-dialog', style: { width: 'min(620px, calc(100% - 48px))' } },
             head,
             h('div', { className: 'dsn-dialog-body' },
@@ -1053,21 +1188,30 @@ body[data-ds-dark-theme] .dsn-shell{color-scheme:dark}
         if (models.length && !models.some((entry) => entry.id === model)) setModel(models[0].id);
       }, [models]);
 
+      const [dirPicker, setDirPicker] = useState(null); // { mode:'cwd'|'move'|'import', project? }
+
+      const openServerDirPicker = useCallback((mode, project) => {
+        setDirPicker({ mode, project: project || null });
+      }, []);
+
       const pickDirectory = useCallback(async () => {
         // Resolved at click time: the workspace service may activate after this
         // plugin, so an instance captured in `apply` can come back undefined.
         const ui = typeof resolveWorkspace === 'function' ? resolveWorkspace() : null;
-        if (!ui || typeof ui.pickDirectory !== 'function') {
-          setError(t('目录选择器还没就绪，请稍后再点一次「选择」', 'The directory picker is not ready yet — try "Select" again in a moment.'));
-          return;
+        if (ui && typeof ui.pickDirectory === 'function') {
+          try {
+            const picked = await ui.pickDirectory();
+            if (picked) setCwd(picked);
+            return;
+          } catch (pickError) {
+            if (!isNativeDirectoryPickerUnavailable(pickError)) {
+              setError(messageOf(pickError));
+              return;
+            }
+          }
         }
-        try {
-          const picked = await ui.pickDirectory();
-          if (picked) setCwd(picked);
-        } catch (pickError) {
-          setError(messageOf(pickError));
-        }
-      }, [resolveWorkspace]);
+        openServerDirPicker('cwd');
+      }, [resolveWorkspace, openServerDirPicker]);
 
       const create = useCallback(async () => {
         setError('');
@@ -1111,20 +1255,7 @@ body[data-ds-dark-theme] .dsn-shell{color-scheme:dark}
         }
       }, [onReload]);
 
-      /** Move a work's folder to another directory. */
-      const moveWork = useCallback(async (project) => {
-        const ui = typeof resolveWorkspace === 'function' ? resolveWorkspace() : null;
-        if (!ui || typeof ui.pickDirectory !== 'function') {
-          setError(t('目录选择器还没就绪，请稍后再试', 'The directory picker is not ready yet — try again in a moment.'));
-          return;
-        }
-        let picked = '';
-        try {
-          picked = (await ui.pickDirectory()) || '';
-        } catch (pickError) {
-          setError(messageOf(pickError));
-          return;
-        }
+      const doMoveWork = useCallback(async (project, picked) => {
         if (!picked) return;
         if (!window.confirm(t('把「{title}」整个文件夹移到 {cwd} 吗？正文、梗概、快照会一起搬过去。', 'Move the whole “{title}” folder to {cwd}? Chapters, outlines and snapshots travel with it.', { title: project.title, cwd: picked }))) return;
         try {
@@ -1133,26 +1264,31 @@ body[data-ds-dark-theme] .dsn-shell{color-scheme:dark}
         } catch (moveError) {
           setError(messageOf(moveError));
         }
-      }, [resolveWorkspace, onReload]);
+      }, [onReload]);
 
-      /** Adopt an existing work folder that the plugin does not know about. */
-      const importWork = useCallback(async () => {
+      /** Move a work's folder to another directory. */
+      const moveWork = useCallback(async (project) => {
         const ui = typeof resolveWorkspace === 'function' ? resolveWorkspace() : null;
-        if (!ui || typeof ui.pickDirectory !== 'function') {
-          setError(t('目录选择器还没就绪，请稍后再试', 'The directory picker is not ready yet — try again in a moment.'));
-          return;
+        if (ui && typeof ui.pickDirectory === 'function') {
+          try {
+            const picked = (await ui.pickDirectory()) || '';
+            if (picked) await doMoveWork(project, picked);
+            return;
+          } catch (pickError) {
+            if (!isNativeDirectoryPickerUnavailable(pickError)) {
+              setError(messageOf(pickError));
+              return;
+            }
+          }
         }
-        let picked = '';
-        try {
-          picked = (await ui.pickDirectory()) || '';
-        } catch (pickError) {
-          setError(messageOf(pickError));
-          return;
-        }
+        openServerDirPicker('move', project);
+      }, [resolveWorkspace, doMoveWork, openServerDirPicker]);
+
+      const doImportWork = useCallback(async (picked) => {
         if (!picked) return;
         const parts = picked.split(/[\\/]+/).filter(Boolean);
         const folder = parts.pop() || '';
-        const parent = parts.join('\\');
+        const parent = parts.length === 1 && /^[A-Za-z]:$/.test(parts[0]) ? parts[0] + '\\' : parts.join('\\');
         if (!folder || !parent) {
           setError(t('请选择作品文件夹本身，而不是磁盘根目录', 'Pick the work folder itself, not a drive root.'));
           return;
@@ -1168,9 +1304,50 @@ body[data-ds-dark-theme] .dsn-shell{color-scheme:dark}
         } catch (importError) {
           setError(messageOf(importError));
         }
-      }, [resolveWorkspace, onReload]);
+      }, [onReload]);
+
+      /** Adopt an existing work folder that the plugin does not know about. */
+      const importWork = useCallback(async () => {
+        const ui = typeof resolveWorkspace === 'function' ? resolveWorkspace() : null;
+        if (ui && typeof ui.pickDirectory === 'function') {
+          try {
+            const picked = (await ui.pickDirectory()) || '';
+            if (picked) await doImportWork(picked);
+            return;
+          } catch (pickError) {
+            if (!isNativeDirectoryPickerUnavailable(pickError)) {
+              setError(messageOf(pickError));
+              return;
+            }
+          }
+        }
+        openServerDirPicker('import');
+      }, [resolveWorkspace, doImportWork, openServerDirPicker]);
+
+      const dirPickerDialog = dirPicker
+        ? h(DirectoryPickerDialog, {
+          initialPath: dirPicker.mode === 'cwd'
+            ? (cwd || '')
+            : (dirPicker.project ? dirPicker.project.cwd : ''),
+          title: dirPicker.mode === 'cwd'
+            ? t('選擇工作目錄', 'Choose working directory')
+            : (dirPicker.mode === 'move'
+              ? t('選擇搬移目標目錄', 'Choose destination directory')
+              : t('選擇要匯入的作品資料夾', 'Choose work folder to import')),
+          onCancel: () => setDirPicker(null),
+          onPick: async (picked) => {
+            const mode = dirPicker.mode;
+            const project = dirPicker.project;
+            setDirPicker(null);
+            if (mode === 'cwd') setCwd(picked);
+            else if (mode === 'move' && project) await doMoveWork(project, picked);
+            else if (mode === 'import') await doImportWork(picked);
+          },
+        })
+        : null;
 
       return h('div', { className: 'dsn-projects' },
+        dirPickerDialog,
         h('div', { className: 'dsn-create' },
           h('label', { className: 'dsn-field' },
             h('span', { className: 'dsn-label' }, t('作品名称', "Title")),
