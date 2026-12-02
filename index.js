@@ -725,9 +725,11 @@ function isLoopback(host) {
   return name === '127.0.0.1' || name === 'localhost' || name === '[::1]';
 }
 
-/** Refuse cross-site callers: the Host header is the one a rebinding page cannot forge. */
-function sameOrigin(request) {
-  if (!isLoopback(request.headers.host)) return false;
+/** Refuse cross-site callers: the Host header is the one a rebinding page cannot forge.
+ * When allowRemote is enabled, non-loopback access is permitted but cross-site and
+ * origin-mismatch requests are still rejected. */
+function sameOrigin(request, allowRemote) {
+  if (!allowRemote && !isLoopback(request.headers.host)) return false;
   if (request.headers['sec-fetch-site'] === 'cross-site') return false;
   const origin = request.headers.origin;
   if (origin === undefined) return true;
@@ -3593,12 +3595,12 @@ async function startDeduce(ctx, root, registry, body) {
 
 /* --------------------------------------------------------------- routing */
 
-function registerRoutes(ctx, root, registry) {
+function registerRoutes(ctx, root, registry, allowRemote) {
   const route = {
     kind: 'prefix',
     path: ROUTE_PREFIX,
     handler: async (request, response) => {
-      if (!sameOrigin(request)) {
+      if (!sameOrigin(request, allowRemote)) {
         sendJson(response, 403, { error: '拒绝来自非本机页面的请求' });
         return;
       }
@@ -3620,6 +3622,72 @@ function registerRoutes(ctx, root, registry) {
   return [ctx.webServer.register(route)];
 }
 
+/* ------------------------------------------------------- filesystem browse */
+
+function normalizeBrowsePath(input) {
+  const raw = asText(input);
+  if (raw === '') return '';
+  // Keep UNC and drive paths intact; resolve normalizes separators and dot segments.
+  const resolved = path.resolve(raw);
+  return resolved;
+}
+
+async function listFsRoots() {
+  if (process.platform === 'win32') {
+    const roots = [];
+    for (let code = 65; code <= 90; code += 1) {
+      const letter = String.fromCharCode(code);
+      const drive = `${letter}:\\`;
+      try {
+        const info = await stat(drive);
+        if (info.isDirectory()) roots.push(drive);
+      } catch {
+        // Missing drives are skipped.
+      }
+    }
+    return { roots, platform: 'win32' };
+  }
+  return { roots: ['/'], platform: process.platform };
+}
+
+async function browseDirectory(body) {
+  const requested = normalizeBrowsePath(body.path);
+  const rootsInfo = await listFsRoots();
+  const roots = rootsInfo.roots;
+  const fallback = roots[0] || process.cwd();
+  let target = requested || fallback;
+  let info;
+  try {
+    info = await stat(target);
+  } catch {
+    throw httpError(400, `目录不存在或无法访问：${target}`);
+  }
+  if (!info.isDirectory()) {
+    target = path.dirname(target);
+    info = await stat(target);
+  }
+  let entries = [];
+  try {
+    entries = await readdir(target, { withFileTypes: true });
+  } catch (error) {
+    throw httpError(400, `无法读取目录：${error instanceof Error ? error.message : String(error)}`);
+  }
+  const dirs = entries
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => ({
+      name: entry.name,
+      path: join(target, entry.name),
+    }))
+    .sort((a, b) => a.name.localeCompare(b.name, 'zh-Hans-CN'));
+  const parent = path.dirname(target);
+  return {
+    path: target,
+    parent: parent !== target ? parent : null,
+    roots,
+    entries: dirs,
+  };
+}
+
 async function dispatch(ctx, root, registry, method, path, url, body) {
   if (method === 'GET') {
     if (path === '/bootstrap') return bootstrap(ctx, root);
@@ -3631,6 +3699,10 @@ async function dispatch(ctx, root, registry, method, path, url, body) {
       const job = registry.get(String(url.searchParams.get('id') || ''));
       if (!job) throw httpError(404, '任务不存在或已过期');
       return job;
+    }
+    if (path === '/fs/roots') return listFsRoots();
+    if (path === '/fs/list') {
+      return browseDirectory({ path: String(url.searchParams.get('path') || '') });
     }
     throw httpError(404, `未知接口: ${path}`);
   }
@@ -3717,9 +3789,10 @@ async function dispatch(ctx, root, registry, method, path, url, body) {
 export function apply(ctx, config) {
   const root = resolveRoot(config || {});
   const registry = createJobRegistry();
+  const allowRemote = config && config.allowRemote === true;
   ctx.inject(['webServer'], (host) => {
     host.effect(() => {
-      const disposers = registerRoutes(host, root, registry);
+      const disposers = registerRoutes(host, root, registry, allowRemote);
       return () => {
         for (const dispose of disposers) {
           try {
