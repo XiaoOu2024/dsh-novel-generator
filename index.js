@@ -725,9 +725,11 @@ function isLoopback(host) {
   return name === '127.0.0.1' || name === 'localhost' || name === '[::1]';
 }
 
-/** Refuse cross-site callers: the Host header is the one a rebinding page cannot forge. */
-function sameOrigin(request) {
-  if (!isLoopback(request.headers.host)) return false;
+/** Refuse cross-site callers: the Host header is the one a rebinding page cannot forge.
+ * When allowRemote is enabled, non-loopback access is permitted but cross-site and
+ * origin-mismatch requests are still rejected. */
+function sameOrigin(request, allowRemote) {
+  if (!allowRemote && !isLoopback(request.headers.host)) return false;
   if (request.headers['sec-fetch-site'] === 'cross-site') return false;
   const origin = request.headers.origin;
   if (origin === undefined) return true;
@@ -3598,7 +3600,7 @@ function registerRoutes(ctx, root, registry, allowRemote) {
     kind: 'prefix',
     path: ROUTE_PREFIX,
     handler: async (request, response) => {
-      if (!allowRemote && !sameOrigin(request)) {
+      if (!sameOrigin(request, allowRemote)) {
         sendJson(response, 403, { error: '拒绝来自非本机页面的请求' });
         return;
       }

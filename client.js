@@ -484,8 +484,9 @@ body[data-ds-dark-theme] .dsn-shell{color-scheme:dark}
         try {
           const query = target ? ('?path=' + encodeURIComponent(target)) : '';
           const data = await api('/fs/list' + query);
-          setCurrentPath(asText(data.path));
-          setManualPath(asText(data.path));
+          const nextPath = asText(data.path);
+          setCurrentPath(nextPath);
+          setManualPath(nextPath);
           setParentPath(data.parent ? asText(data.parent) : null);
           setRoots(Array.isArray(data.roots) ? data.roots : []);
           setEntries(Array.isArray(data.entries) ? data.entries : []);
@@ -505,45 +506,91 @@ body[data-ds-dark-theme] .dsn-shell{color-scheme:dark}
         if (target) load(target);
       }, [manualPath, load]);
 
+      const crumbs = useMemo(() => {
+        const p = asText(currentPath);
+        if (!p) return [];
+        const normalized = p.replace(/[\\/]+$/, '');
+        const parts = normalized.split(/[\\/]/).filter(Boolean);
+        if (parts.length === 0) return [{ name: p, path: p }];
+        const out = [];
+        let acc = '';
+        parts.forEach((part, i) => {
+          if (i === 0 && /^[A-Za-z]:$/.test(part)) {
+            acc = part + '\\';
+            out.push({ name: part, path: acc });
+            return;
+          }
+          if (i === 0 && normalized.startsWith('/')) {
+            acc = '/' + part;
+            out.push({ name: '/', path: '/' });
+            out.push({ name: part, path: acc });
+            return;
+          }
+          acc = acc ? (acc.replace(/[\\/]+$/, '') + (acc.includes('\\') ? '\\' : '/') + part) : part;
+          out.push({ name: part, path: acc });
+        });
+        return out;
+      }, [currentPath]);
+
+      const selectedPath = asText(manualPath) || asText(currentPath);
+
       return h('div', { className: 'dsn-dialog-backdrop', style: { zIndex: 30 } },
-        h('div', { className: 'dsn-dialog wide', style: { width: 'min(860px, 96vw)', maxHeight: '86vh' } },
+        h('div', { className: 'dsn-dialog wide', style: { width: 'min(760px, 96vw)', height: 'min(680px, 86vh)' } },
           h('div', { className: 'dsn-dialog-head' },
-            h('div', null,
+            h('div', { style: { minWidth: 0 } },
               h('div', { className: 'dsn-title' }, title || t('選擇目錄', 'Choose folder')),
-              h('div', { className: 'dsn-sub' }, t('遠端可用的伺服器目錄瀏覽器', 'Server directory browser for remote access'))),
+              h('div', { className: 'dsn-sub' }, t('瀏覽伺服器目錄並選擇目前資料夾，也可直接輸入路徑。', 'Browse server directories, select the current folder, or enter a path directly.'))),
             h('div', { className: 'dsn-spacer' }),
             h('button', { className: 'dsn-btn ghost', type: 'button', onClick: onCancel }, t('關閉', 'Close'))),
-          h('div', { className: 'dsn-dialog-body', style: { display: 'flex', flexDirection: 'column', gap: 10, overflow: 'auto' } },
-            h('div', { className: 'dsn-hint' }, t('遠端存取時無法使用系統原生資料夾選擇器，請在這裡瀏覽伺服器上的目錄，或直接輸入路徑。', 'Native folder picker is unavailable in remote access. Browse server directories here or type a path directly.')),
-            h('div', { style: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' } },
+          h('div', { className: 'dsn-dialog-body', style: { display: 'flex', flexDirection: 'column', gap: 10, overflow: 'hidden', minHeight: 0 } },
+            h('div', { style: { display: 'flex', gap: 8, alignItems: 'center' } },
               h('input', {
                 className: 'dsn-input',
-                style: { flex: '1 1 320px' },
+                style: { flex: '1 1 auto', minWidth: 0 },
                 value: manualPath,
-                placeholder: t('輸入伺服器上的目錄路徑', 'Enter a server directory path'),
+                placeholder: t('輸入目錄路徑', 'Enter a directory path'),
+                'aria-label': t('路徑', 'Path'),
                 onChange: (event) => setManualPath(event.target.value),
                 onKeyDown: (event) => { if (event.key === 'Enter') { event.preventDefault(); goManual(); } },
               }),
-              h('button', { className: 'dsn-btn ghost', type: 'button', onClick: goManual, disabled: loading }, t('前往', 'Go')),
+              h('button', { className: 'dsn-btn ghost', type: 'button', onClick: goManual, disabled: loading || !asText(manualPath) }, t('前往', 'Go')),
               h('button', { className: 'dsn-btn ghost', type: 'button', onClick: goUp, disabled: loading || !parentPath }, t('上一層', 'Up'))),
             roots.length > 0
               ? h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap' } },
-                roots.map((rootPath) => h('button', {
-                  key: rootPath,
-                  className: 'dsn-btn ghost',
-                  type: 'button',
-                  onClick: () => load(rootPath),
-                  disabled: loading,
-                }, rootPath)))
+                roots.map((rootPath) => {
+                  const active = asText(currentPath).toLowerCase().startsWith(asText(rootPath).toLowerCase());
+                  return h('button', {
+                    key: rootPath,
+                    className: 'dsn-btn ghost',
+                    type: 'button',
+                    onClick: () => load(rootPath),
+                    disabled: loading,
+                    style: active ? { fontWeight: 600 } : undefined,
+                  }, rootPath.replace(/[\\/]+$/, ''));
+                }))
               : null,
-            h('div', { className: 'dsn-hint' }, t('目前目錄：{path}', 'Current: {path}', { path: currentPath || '—' })),
-            error ? h('div', { className: 'dsn-hint warn' }, error) : null,
+            h('div', { className: 'dsn-hint', style: { display: 'flex', gap: 4, flexWrap: 'wrap', alignItems: 'center' } },
+              crumbs.length === 0
+                ? h('span', null, currentPath || '—')
+                : crumbs.map((c, i) => h('span', { key: c.path + ':' + i, style: { display: 'inline-flex', gap: 4, alignItems: 'center' } },
+                    i > 0 ? h('span', { 'aria-hidden': 'true' }, '›') : null,
+                    h('button', {
+                      type: 'button',
+                      className: 'dsn-btn ghost',
+                      style: { padding: '0 4px', minHeight: 24, fontWeight: i === crumbs.length - 1 ? 600 : 400 },
+                      onClick: () => load(c.path),
+                      title: c.path,
+                    }, c.name),
+                  ))),
+            error ? h('div', { className: 'dsn-hint warn', role: 'alert' }, error) : null,
             h('div', {
+              role: 'listbox',
+              'aria-label': t('目錄列表', 'Directory list'),
               style: {
                 border: '1px solid var(--dsw-alias-border-l1, rgba(128,128,128,.28))',
                 borderRadius: 8,
-                minHeight: 260,
-                maxHeight: 420,
+                flex: '1 1 auto',
+                minHeight: 220,
                 overflow: 'auto',
                 padding: 6,
                 background: 'var(--dsw-alias-layer-l1, var(--dsw-alias-bg-base, transparent))',
@@ -551,33 +598,39 @@ body[data-ds-dark-theme] .dsn-shell{color-scheme:dark}
               },
             },
             loading
-              ? h('div', { className: 'dsn-hint' }, t('載入中…', 'Loading…'))
+              ? h('div', { className: 'dsn-hint', style: { padding: 8 } }, t('載入中…', 'Loading…'))
               : (entries.length === 0
-                ? h('div', { className: 'dsn-hint' }, t('這個目錄沒有子資料夾。', 'No subfolders in this directory.'))
+                ? h('div', { className: 'dsn-hint', style: { padding: 8 } }, t('這個目錄沒有子資料夾。', 'No subfolders in this directory.'))
                 : entries.map((entry) => h('button', {
                   key: entry.path,
                   type: 'button',
                   className: 'dsn-btn ghost',
                   style: {
-                    display: 'block',
+                    display: 'flex',
                     width: '100%',
                     textAlign: 'left',
                     marginBottom: 4,
+                    gap: 8,
+                    alignItems: 'center',
                     color: 'var(--dsw-alias-label-primary, inherit)',
                     background: 'transparent',
                   },
                   onDoubleClick: () => openEntry(entry),
                   onClick: () => setManualPath(entry.path),
                   title: t('單擊選取路徑，雙擊進入資料夾', 'Click to select path, double-click to open folder'),
-                }, '📁 ' + entry.name))))),
+                },
+                h('span', { 'aria-hidden': 'true' }, '📁'),
+                h('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, entry.name)))))), 
           h('div', { className: 'dsn-dialog-foot' },
-            h('button', { className: 'dsn-btn ghost', type: 'button', onClick: onCancel }, t('取消', 'Cancel')),
+            h('div', { className: 'dsn-hint', style: { minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } },
+              t('目前選取：{path}', 'Selected: {path}', { path: selectedPath || '—' })),
             h('div', { className: 'dsn-spacer' }),
+            h('button', { className: 'dsn-btn ghost', type: 'button', onClick: onCancel }, t('取消', 'Cancel')),
             h('button', {
               className: 'dsn-btn primary',
               type: 'button',
-              disabled: loading || !asText(currentPath),
-              onClick: () => onPick(asText(manualPath) || asText(currentPath)),
+              disabled: loading || !selectedPath,
+              onClick: () => onPick(selectedPath),
             }, t('選擇此目錄', 'Select this folder')))));
     }
 
